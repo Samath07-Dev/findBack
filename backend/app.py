@@ -1,3 +1,4 @@
+import logging
 import os
 
 from flask import Flask, jsonify
@@ -20,6 +21,9 @@ def create_app(config_class=Config) -> Flask:
 
     # Ensure persistent uploads directory exists without clearing any files
     Path(app.config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)
+    if not app.logger.handlers:
+        logging.basicConfig(level=logging.INFO)
+    app.logger.setLevel(logging.INFO)
 
     CORS(
         app,

@@ -1,3 +1,4 @@
+import io
 import math
 import os
 import re
@@ -38,17 +39,19 @@ def _save_validated_image(file_storage) -> tuple[str | None, str | None]:
 
     original_name = secure_filename(file_storage.filename)
     if not original_name or not _allowed_extension(original_name):
+        current_app.logger.warning("Upload rejected: unsupported extension for file '%s'", original_name)
         return None, "Invalid image format. Allowed formats: JPG, JPEG, PNG, WEBP."
 
-    # Read bytes once to verify size and image integrity safely
-    file_storage.stream.seek(0, os.SEEK_END)
-    file_size = file_storage.stream.tell()
-    file_storage.stream.seek(0)
-
     max_size = current_app.config["MAX_CONTENT_LENGTH"]
+    # Read at most max_size + 1 bytes so oversized payloads are caught without unbounded memory use
+    raw_bytes = file_storage.stream.read(max_size + 1)
+    file_size = len(raw_bytes)
+
     if file_size <= 0:
+        current_app.logger.warning("Upload rejected: empty file '%s'", original_name)
         return None, "The uploaded image file is empty."
     if file_size > max_size:
+        current_app.logger.warning("Upload rejected: file '%s' exceeds 5 MB limit", original_name)
         return None, "Image file size exceeds the 5 MB limit."
 
     ext = original_name.rsplit(".", 1)[1].lower()
@@ -63,25 +66,43 @@ def _save_validated_image(file_storage) -> tuple[str | None, str | None]:
     target_path = (upload_dir / unique_name).resolve()
 
     if upload_dir not in target_path.parents:
+        current_app.logger.warning("Upload rejected: invalid target path for '%s'", original_name)
         return None, "Invalid upload path."
 
-    # Verify the stream is a real image and matches allowed formats
+    # Verify the actual bytes represent a valid supported image
     try:
-        img = Image.open(file_storage.stream)
-        img.verify()
-        actual_format = (img.format or "").upper()
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            img.verify()
+            actual_format = (img.format or "").upper()
         format_map = {
             "JPEG": {"jpg", "jpeg"},
             "PNG": {"png"},
             "WEBP": {"webp"},
         }
         if actual_format not in format_map or ext not in format_map[actual_format]:
+            current_app.logger.warning(
+                "Upload rejected: format mismatch for '%s' (detected=%s, ext=%s)",
+                original_name,
+                actual_format,
+                ext,
+            )
             return None, "Uploaded file content does not match a supported image format."
-    except (UnidentifiedImageError, OSError, SyntaxError):
+    except (UnidentifiedImageError, OSError, SyntaxError) as exc:
+        current_app.logger.warning("Upload rejected: unreadable image '%s' (%s)", original_name, exc)
         return None, "Uploaded file is not a valid or readable image."
 
-    file_storage.stream.seek(0)
-    file_storage.save(target_path)
+    try:
+        target_path.write_bytes(raw_bytes)
+        current_app.logger.info(
+            "Image saved successfully: filename=%s dir=%s bytes=%d",
+            unique_name,
+            upload_dir,
+            file_size,
+        )
+    except OSError as exc:
+        current_app.logger.error("Failed to write image '%s' to '%s': %s", unique_name, upload_dir, exc)
+        return None, "Server failed to save the uploaded image."
+
     return unique_name, None
 
 
@@ -309,6 +330,13 @@ def create_item():
         return jsonify({"success": False, "error": first_message, "errors": errors}), 400
 
     image_file = request.files.get("image")
+    current_app.logger.info(
+        "POST /api/items received: content_type=%s files_count=%d image_filename=%s upload_dir=%s",
+        request.content_type,
+        len(request.files),
+        secure_filename(image_file.filename) if (image_file and image_file.filename) else None,
+        Path(current_app.config["UPLOAD_FOLDER"]).resolve(),
+    )
     image_filename = None
     if image_file and image_file.filename:
         image_filename, img_error = _save_validated_image(image_file)
@@ -332,10 +360,11 @@ def create_item():
     try:
         db.session.add(new_item)
         db.session.commit()
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
+        current_app.logger.error("Database error creating item report: %s", exc)
         if image_filename:
-            upload_path = Path(current_app.config["UPLOAD_FOLDER"]) / image_filename
+            upload_path = Path(current_app.config["UPLOAD_FOLDER"]).resolve() / image_filename
             if upload_path.exists():
                 upload_path.unlink(missing_ok=True)
         return jsonify({"success": False, "error": "Failed to save item report."}), 500

@@ -92,7 +92,10 @@ export default function ReportItem() {
     if (!file) return
 
     const ext = file.name.split('.').pop()?.toLowerCase() || ''
-    if (!ALLOWED_IMAGE_TYPES.includes(file.type) || !ALLOWED_IMAGE_EXTENSIONS.includes(ext)) {
+    const hasValidExt = ALLOWED_IMAGE_EXTENSIONS.includes(ext)
+    const hasValidMime =
+      !file.type || ALLOWED_IMAGE_TYPES.includes(file.type) || file.type === 'image/jpg'
+    if (!hasValidExt || !hasValidMime) {
       setErrors((prev) => ({
         ...prev,
         image: 'Unsupported file format. Please choose a JPG, JPEG, PNG, or WEBP image.',
@@ -183,7 +186,7 @@ export default function ReportItem() {
     if (form.contact_phone.trim()) {
       formData.append('contact_phone', form.contact_phone.trim())
     }
-    if (imageFile) {
+    if (imageFile instanceof File) {
       formData.append('image', imageFile)
     }
 
