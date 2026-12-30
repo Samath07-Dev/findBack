@@ -60,10 +60,11 @@ export async function fetchRelatedItems(id, limit = 3) {
   }
 }
 
-export async function createItem(formData) {
+export async function createItem(formData, onUploadProgress) {
   try {
+    // Let Axios set the multipart/form-data Content-Type boundary automatically
     const { data } = await api.post('/items', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress,
     })
     return data
   } catch (error) {

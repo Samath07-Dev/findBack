@@ -84,6 +84,10 @@ export default function ItemDetails() {
     }
   }, [id])
 
+  useEffect(() => {
+    setImageError(false)
+  }, [item?.image_url])
+
   const handleConfirmStatusChange = async () => {
     if (!pendingStatus || !item) return
     setUpdatingStatus(true)

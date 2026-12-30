@@ -51,6 +51,7 @@ export default function ReportItem() {
   const [errors, setErrors] = useState({})
   const [submitError, setSubmitError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
 
   useEffect(() => {
     const param = (searchParams.get('type') || '').toLowerCase()
@@ -187,8 +188,13 @@ export default function ReportItem() {
     }
 
     setSubmitting(true)
+    setUploadProgress(0)
     try {
-      const response = await createItem(formData)
+      const response = await createItem(formData, (progressEvent) => {
+        if (progressEvent.total) {
+          setUploadProgress(Math.round((progressEvent.loaded * 100) / progressEvent.total))
+        }
+      })
       navigate(`/items/${response.id}`, {
         state: {
           toast: {
@@ -623,7 +629,9 @@ export default function ReportItem() {
               {submitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Submitting Report...
+                  {imageFile && uploadProgress > 0 && uploadProgress < 100
+                    ? `Uploading Photo (${uploadProgress}%)...`
+                    : 'Submitting Report...'}
                 </>
               ) : (
                 'Submit Report'

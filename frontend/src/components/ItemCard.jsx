@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Calendar, MapPin, Package, Tag } from 'lucide-react'
 import {
@@ -9,6 +9,11 @@ import {
 
 export default function ItemCard({ item }) {
   const [imageError, setImageError] = useState(false)
+
+  useEffect(() => {
+    setImageError(false)
+  }, [item.image_url])
+
   const hasImage = Boolean(item.image_url) && !imageError
 
   return (
