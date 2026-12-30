@@ -52,7 +52,12 @@ def _save_validated_image(file_storage) -> tuple[str | None, str | None]:
         return None, "Image file size exceeds the 5 MB limit."
 
     ext = original_name.rsplit(".", 1)[1].lower()
-    unique_name = f"{uuid.uuid4().hex}_{original_name}"
+    stem = original_name.rsplit(".", 1)[0]
+    prefix = uuid.uuid4().hex
+    # Keep total filename within SQLite String(255) column length
+    max_stem_len = 255 - len(prefix) - 1 - 1 - len(ext)
+    safe_stem = stem[:max_stem_len] if max_stem_len > 0 else "image"
+    unique_name = f"{prefix}_{safe_stem}.{ext}"
     upload_dir = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
     target_path = (upload_dir / unique_name).resolve()
@@ -94,18 +99,50 @@ def health_check():
     return jsonify({"success": True, "message": "FindBack API is running"})
 
 
+def _safe_delete_image_if_unreferenced(image_filename: str | None) -> bool:
+    """Delete an image file from uploads/ only if no DB record still references it."""
+    if not image_filename:
+        return False
+
+    safe_name = os.path.basename(image_filename)
+    if safe_name != image_filename:
+        return False
+
+    still_used = Item.query.filter_by(image_filename=safe_name).first()
+    if still_used is not None:
+        return False
+
+    upload_dir = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
+    target_path = (upload_dir / safe_name).resolve()
+    if upload_dir not in target_path.parents:
+        return False
+
+    try:
+        if target_path.exists() and target_path.is_file():
+            target_path.unlink(missing_ok=True)
+            return True
+    except OSError:
+        return False
+    return False
+
+
 @item_bp.route("/uploads/<path:filename>", methods=["GET"])
 def serve_upload(filename: str):
     safe_name = os.path.basename(filename)
-    if safe_name != filename:
+    if not safe_name or safe_name != filename:
         return jsonify({"success": False, "error": "Invalid file path."}), 400
 
     upload_dir = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     target = (upload_dir / safe_name).resolve()
-    if not target.exists() or not target.is_file():
+    if upload_dir not in target.parents or not target.exists() or not target.is_file():
         return jsonify({"success": False, "error": "Image not found."}), 404
 
-    return send_from_directory(str(upload_dir), safe_name)
+    try:
+        return send_from_directory(str(upload_dir), safe_name)
+    except FileNotFoundError:
+        return jsonify({"success": False, "error": "Image not found."}), 404
+    except OSError:
+        return jsonify({"success": False, "error": "Unable to read image file."}), 500
 
 
 @item_bp.route("/items", methods=["GET"])
@@ -369,8 +406,6 @@ def delete_item(item_id: int):
         return jsonify({"success": False, "error": "Failed to delete item."}), 500
 
     if image_filename:
-        upload_path = Path(current_app.config["UPLOAD_FOLDER"]) / os.path.basename(image_filename)
-        if upload_path.exists():
-            upload_path.unlink(missing_ok=True)
+        _safe_delete_image_if_unreferenced(image_filename)
 
     return jsonify({"success": True, "message": "Item deleted successfully."})

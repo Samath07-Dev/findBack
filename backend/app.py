@@ -3,6 +3,9 @@ import os
 from flask import Flask, jsonify
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from pathlib import Path
 
 from config import Config
 from extensions import db
@@ -12,6 +15,11 @@ from routes import item_bp, stats_bp
 def create_app(config_class=Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
+    # Respect X-Forwarded-Proto/Host behind reverse proxies (e.g., Render)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
+
+    # Ensure persistent uploads directory exists without clearing any files
+    Path(app.config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)
 
     CORS(
         app,
