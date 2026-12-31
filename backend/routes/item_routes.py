@@ -32,6 +32,44 @@ def _allowed_extension(filename: str) -> bool:
     return ext in current_app.config["ALLOWED_EXTENSIONS"]
 
 
+def _cloudinary_is_configured() -> bool:
+    if current_app.config.get("CLOUDINARY_URL"):
+        return True
+    return bool(
+        current_app.config.get("CLOUDINARY_CLOUD_NAME")
+        and current_app.config.get("CLOUDINARY_API_KEY")
+        and current_app.config.get("CLOUDINARY_API_SECRET")
+    )
+
+
+def _upload_to_cloudinary(raw_bytes: bytes, public_id: str) -> str:
+    """Upload validated image bytes to Cloudinary and return the permanent HTTPS URL."""
+    import cloudinary
+    import cloudinary.uploader
+
+    if current_app.config.get("CLOUDINARY_URL"):
+        cloudinary.config(cloudinary_url=current_app.config["CLOUDINARY_URL"], secure=True)
+    else:
+        cloudinary.config(
+            cloud_name=current_app.config["CLOUDINARY_CLOUD_NAME"],
+            api_key=current_app.config["CLOUDINARY_API_KEY"],
+            api_secret=current_app.config["CLOUDINARY_API_SECRET"],
+            secure=True,
+        )
+
+    result = cloudinary.uploader.upload(
+        io.BytesIO(raw_bytes),
+        folder="findback",
+        public_id=public_id,
+        resource_type="image",
+        overwrite=False,
+    )
+    secure_url = result.get("secure_url")
+    if not secure_url:
+        raise RuntimeError("Cloudinary did not return a secure_url.")
+    return secure_url
+
+
 def _save_validated_image(file_storage) -> tuple[str | None, str | None]:
     """Validate and save an uploaded image securely. Returns (filename, error_message)."""
     if not file_storage or not file_storage.filename:
@@ -91,6 +129,19 @@ def _save_validated_image(file_storage) -> tuple[str | None, str | None]:
         current_app.logger.warning("Upload rejected: unreadable image '%s' (%s)", original_name, exc)
         return None, "Uploaded file is not a valid or readable image."
 
+    # Prefer permanent cloud storage (Cloudinary) when configured on production
+    if _cloudinary_is_configured():
+        try:
+            cloud_url = _upload_to_cloudinary(raw_bytes, prefix)
+            current_app.logger.info(
+                "Image saved to Cloudinary: bytes=%d",
+                file_size,
+            )
+            return cloud_url, None
+        except Exception as exc:
+            current_app.logger.error("Cloudinary upload failed: %s", exc)
+            return None, "Failed to upload image to cloud storage. Please try again."
+
     try:
         target_path.write_bytes(raw_bytes)
         current_app.logger.info(
@@ -123,6 +174,10 @@ def health_check():
 def _safe_delete_image_if_unreferenced(image_filename: str | None) -> bool:
     """Delete an image file from uploads/ only if no DB record still references it."""
     if not image_filename:
+        return False
+
+    # Do not treat remote cloud URLs as local files
+    if image_filename.startswith(("http://", "https://")):
         return False
 
     safe_name = os.path.basename(image_filename)
@@ -363,7 +418,7 @@ def create_item():
     except Exception as exc:
         db.session.rollback()
         current_app.logger.error("Database error creating item report: %s", exc)
-        if image_filename:
+        if image_filename and not image_filename.startswith(("http://", "https://")):
             upload_path = Path(current_app.config["UPLOAD_FOLDER"]).resolve() / image_filename
             if upload_path.exists():
                 upload_path.unlink(missing_ok=True)

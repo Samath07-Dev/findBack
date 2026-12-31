@@ -75,8 +75,16 @@ class Item(db.Model):
     def to_dict(self, base_url: str = "") -> dict:
         image_url = None
         if self.image_filename:
-            prefix = base_url.rstrip("/")
-            image_url = f"{prefix}/api/uploads/{self.image_filename}" if prefix else f"/api/uploads/{self.image_filename}"
+            if self.image_filename.startswith(("http://", "https://")):
+                # Permanent cloud URL (e.g., Cloudinary)
+                image_url = self.image_filename
+            else:
+                prefix = base_url.rstrip("/")
+                image_url = (
+                    f"{prefix}/api/uploads/{self.image_filename}"
+                    if prefix
+                    else f"/api/uploads/{self.image_filename}"
+                )
 
         return {
             "id": self.id,
